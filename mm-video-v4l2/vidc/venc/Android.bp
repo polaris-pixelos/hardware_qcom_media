@@ -23,7 +23,6 @@ cc_library_shared {
     }),
 
     include_dirs: [
-        "system/memory/libion/include",
         "system/memory/libion/kernel-headers",
     ],
 
@@ -42,6 +41,7 @@ cc_library_shared {
     shared_libs: [
         "libc2dcolorconvert",
         "libcutils",
+        "libion",
         "liblog",
         "libplatformconfig",
         "libqdMetaData",

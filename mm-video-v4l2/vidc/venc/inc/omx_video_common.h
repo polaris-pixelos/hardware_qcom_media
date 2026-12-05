@@ -36,6 +36,23 @@ ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <stdio.h>
 #ifdef USE_ION
 #include <linux/msm_ion.h>
+#if TARGET_ION_ABI_VERSION >= 2
+#include <ion/ion.h>
+#include <linux/dma-buf.h>
+#ifndef ION_IOMMU_HEAP_ID
+#define ION_IOMMU_HEAP_ID ION_SYSTEM_HEAP_ID
+#endif
+#ifndef ION_SECURE
+#define ION_SECURE ION_FLAG_SECURE
+#endif
+struct venc_ion_fd_data {
+    int fd;
+    int handle;
+};
+#else
+#include <linux/ion.h>
+using venc_ion_fd_data = struct ion_fd_data;
+#endif
 #endif
 
 #ifdef _ANDROID_
@@ -107,7 +124,7 @@ struct venc_debug_cap {
 #ifdef USE_ION
 struct venc_ion {
     int ion_device_fd;
-    struct ion_fd_data fd_ion_data;
+    venc_ion_fd_data fd_ion_data;
     struct ion_allocation_data ion_alloc_data;
 };
 

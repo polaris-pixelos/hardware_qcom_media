@@ -1156,7 +1156,11 @@ OMX_ERRORTYPE venc_dev::allocate_extradata(struct extradata_buffer_info *extrada
 #ifdef USE_ION
 
     if (extradata_info->buffer_size) {
+#if TARGET_ION_ABI_VERSION >= 2
+        if (extradata_info->uaddr) {
+#else
         if (extradata_info->ion.ion_alloc_data.handle) {
+#endif
             munmap((void *)extradata_info->uaddr, extradata_info->size);
             close(extradata_info->ion.fd_ion_data.fd);
             venc_handle->free_ion_memory(&extradata_info->ion);
@@ -3732,9 +3736,11 @@ unsigned venc_dev::venc_flush( unsigned port)
     for (unsigned int i = 0; i < (sizeof(fd_list)/sizeof(fd_list[0])); i++) {
         cookie = fd_list[i];
         if (cookie != 0) {
+#if TARGET_ION_ABI_VERSION < 2
             if (!ioctl(input_extradata_info.m_ion_dev, ION_IOC_FREE, &cookie)) {
                 DEBUG_PRINT_HIGH("Freed handle = %u", cookie);
             }
+#endif
             fd_list[i] = 0;
         }
     }
@@ -4730,6 +4736,7 @@ bool venc_dev::venc_set_au_delimiter(OMX_BOOL enable)
 int venc_dev::venc_get_index_from_fd(OMX_U32 ion_fd, OMX_U32 buffer_fd)
 {
     unsigned int cookie = buffer_fd;
+#if TARGET_ION_ABI_VERSION < 2
     struct ion_fd_data fdData;
 
     memset(&fdData, 0, sizeof(fdData));
@@ -4738,13 +4745,18 @@ int venc_dev::venc_get_index_from_fd(OMX_U32 ion_fd, OMX_U32 buffer_fd)
         cookie = fdData.handle;
         DEBUG_PRINT_HIGH("FD = %u imported handle = %u", fdData.fd, fdData.handle);
     }
+#else
+    (void)ion_fd;
+#endif
 
     for (unsigned int i = 0; i < (sizeof(fd_list)/sizeof(fd_list[0])); i++) {
         if (fd_list[i] == cookie) {
             DEBUG_PRINT_HIGH("FD is present at index = %d", i);
+#if TARGET_ION_ABI_VERSION < 2
             if (ion_fd && !ioctl(ion_fd, ION_IOC_FREE, &fdData.handle)) {
                 DEBUG_PRINT_HIGH("freed handle = %u", cookie);
             }
+#endif
             return i;
         }
     }

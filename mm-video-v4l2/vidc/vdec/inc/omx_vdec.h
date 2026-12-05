@@ -69,8 +69,23 @@ extern "C" {
 
 #ifdef USE_ION
 #include <linux/msm_ion.h>
-//#include <binder/MemoryHeapIon.h>
-//#else
+#if TARGET_ION_ABI_VERSION >= 2
+#include <ion/ion.h>
+#include <linux/dma-buf.h>
+#ifndef ION_IOMMU_HEAP_ID
+#define ION_IOMMU_HEAP_ID ION_SYSTEM_HEAP_ID
+#endif
+#ifndef ION_SECURE
+#define ION_SECURE ION_FLAG_SECURE
+#endif
+struct vdec_ion_fd_data {
+    int fd;
+    int handle;
+};
+#else
+#include <linux/ion.h>
+using vdec_ion_fd_data = struct ion_fd_data;
+#endif
 #endif
 #include <nativebase/nativebase.h>
 #include <linux/videodev2.h>
@@ -418,7 +433,7 @@ struct vdec_framerate {
 #ifdef USE_ION
 struct vdec_ion {
     int ion_device_fd;
-    struct ion_fd_data fd_ion_data;
+    vdec_ion_fd_data fd_ion_data;
     struct ion_allocation_data ion_alloc_data;
 };
 #endif
@@ -955,7 +970,7 @@ class omx_vdec: public qc_omx_component
 #ifdef USE_ION
         int alloc_map_ion_memory(OMX_U32 buffer_size,
                 OMX_U32 alignment, struct ion_allocation_data *alloc_data,
-                struct ion_fd_data *fd_data,int flag);
+                vdec_ion_fd_data *fd_data,int flag);
         void free_ion_memory(struct vdec_ion *buf_ion_info);
 #endif
 
@@ -1294,10 +1309,18 @@ class omx_vdec: public qc_omx_component
                 int pmem_fd[MAX_COUNT];
                 OMX_ERRORTYPE cache_ops(unsigned int index, unsigned int cmd);
                 inline OMX_ERRORTYPE cache_clean_buffer(unsigned int index) {
+#if TARGET_ION_ABI_VERSION >= 2
+                    return cache_ops(index, DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW);
+#else
                     return cache_ops(index, ION_IOC_CLEAN_CACHES);
+#endif
                 }
                 OMX_ERRORTYPE cache_clean_invalidate_buffer(unsigned int index) {
+#if TARGET_ION_ABI_VERSION >= 2
+                    return cache_ops(index, DMA_BUF_SYNC_START | DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW);
+#else
                     return cache_ops(index, ION_IOC_CLEAN_INV_CACHES);
+#endif
                 }
         };
         allocate_color_convert_buf client_buffers;

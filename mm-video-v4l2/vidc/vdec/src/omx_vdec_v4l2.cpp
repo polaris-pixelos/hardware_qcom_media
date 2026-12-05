@@ -5738,7 +5738,11 @@ OMX_ERRORTYPE omx_vdec::allocate_extradata()
 {
 #ifdef USE_ION
     if (drv_ctx.extradata_info.buffer_size) {
+#if TARGET_ION_ABI_VERSION >= 2
+        if (drv_ctx.extradata_info.ion.fd_ion_data.fd >= 0) {
+#else
         if (drv_ctx.extradata_info.ion.ion_alloc_data.handle) {
+#endif
             munmap((void *)drv_ctx.extradata_info.uaddr, drv_ctx.extradata_info.size);
             close(drv_ctx.extradata_info.ion.fd_ion_data.fd);
             free_ion_memory(&drv_ctx.extradata_info.ion);
@@ -6722,7 +6726,7 @@ OMX_ERRORTYPE  omx_vdec::allocate_output_buffer(
 #ifdef USE_ION
     int ion_device_fd =-1;
     struct ion_allocation_data ion_alloc_data;
-    struct ion_fd_data fd_ion_data;
+    vdec_ion_fd_data fd_ion_data;
 #endif
     OMX_BUFFERHEADERTYPE  **omx_base_address =
         intermediate?&m_intermediate_out_mem_ptr:&m_out_mem_ptr;
@@ -8803,7 +8807,7 @@ int omx_vdec::async_message_process (void *context, void* message)
                 omx->post_event ((unsigned)NULL, vdec_msg->status_code,\
                         OMX_COMPONENT_GENERATE_HARDWARE_ERROR);
             }
-            if (v4l2_buf_ptr->flags & V4L2_QCOM_BUF_DATA_CORRUPT) {
+            if (v4l2_buf_ptr->flags & V4L2_BUF_FLAG_DATA_CORRUPT) {
                 omxhdr->nFlags |= OMX_BUFFERFLAG_DATACORRUPT;
                 vdec_msg->status_code = VDEC_S_INPUT_BITSTREAM_ERR;
             }
@@ -8898,7 +8902,7 @@ int omx_vdec::async_message_process (void *context, void* message)
                                         omx_ptr_outputbuffer[v4l2_buf_ptr->index].pmem_fd);
                    }
 
-                   if (v4l2_buf_ptr->flags & V4L2_QCOM_BUF_DATA_CORRUPT) {
+                   if (v4l2_buf_ptr->flags & V4L2_BUF_FLAG_DATA_CORRUPT) {
                        omxhdr->nFlags |= OMX_BUFFERFLAG_DATACORRUPT;
                    }
 
@@ -9712,28 +9716,20 @@ bool omx_vdec::align_pmem_buffers(int pmem_fd, OMX_U32 buffer_size,
 #ifdef USE_ION
 int omx_vdec::alloc_map_ion_memory(OMX_U32 buffer_size,
         OMX_U32 alignment, struct ion_allocation_data *alloc_data,
-        struct ion_fd_data *fd_data, int flag)
+        vdec_ion_fd_data *fd_data, int flag)
 {
     int fd = -EINVAL;
     int rc = -EINVAL;
-    int ion_dev_flag;
-    struct vdec_ion ion_buf_info;
     if (!alloc_data || buffer_size <= 0 || !fd_data) {
         DEBUG_PRINT_ERROR("Invalid arguments to alloc_map_ion_memory");
         return -EINVAL;
     }
-    ion_dev_flag = O_RDONLY;
-    fd = open (MEM_DEVICE, ion_dev_flag);
-    if (fd < 0) {
-        DEBUG_PRINT_ERROR("opening ion device failed with fd = %d", fd);
-        return fd;
-    }
 
     alloc_data->flags = flag;
     alloc_data->len = buffer_size;
-    alloc_data->align = clip2(alignment);
-    if (alloc_data->align < 4096) {
-        alloc_data->align = 4096;
+    OMX_U32 aligned_val = clip2(alignment);
+    if (aligned_val < 4096) {
+        aligned_val = 4096;
     }
 
     alloc_data->heap_id_mask = ION_HEAP(ION_IOMMU_HEAP_ID);
@@ -9745,6 +9741,32 @@ int omx_vdec::alloc_map_ion_memory(OMX_U32 buffer_size,
     if (alloc_data->flags & ION_FLAG_CP_BITSTREAM) {
         alloc_data->heap_id_mask |= ION_HEAP(ION_SECURE_DISPLAY_HEAP_ID);
     }
+
+#if TARGET_ION_ABI_VERSION >= 2
+    fd = ion_open();
+    if (fd < 0) {
+        DEBUG_PRINT_ERROR("opening ion device failed with fd = %d", fd);
+        return fd;
+    }
+    fd_data->fd = -1;
+    fd_data->handle = -1;
+    rc = ion_alloc_fd(fd, alloc_data->len, aligned_val, alloc_data->heap_id_mask,
+                      alloc_data->flags, &fd_data->fd);
+    if (rc || fd_data->fd < 0) {
+        DEBUG_PRINT_ERROR("ION ALLOC memory failed");
+        ion_close(fd);
+        fd_data->fd = -1;
+        return -ENOMEM;
+    }
+    fd_data->handle = fd_data->fd;
+#else
+    struct vdec_ion ion_buf_info;
+    fd = open (MEM_DEVICE, O_RDONLY);
+    if (fd < 0) {
+        DEBUG_PRINT_ERROR("opening ion device failed with fd = %d", fd);
+        return fd;
+    }
+    alloc_data->align = aligned_val;
 
     rc = ioctl(fd,ION_IOC_ALLOC,alloc_data);
     if (rc || !alloc_data->handle) {
@@ -9766,6 +9788,7 @@ int omx_vdec::alloc_map_ion_memory(OMX_U32 buffer_size,
         fd = -ENOMEM;
         return fd;
     }
+#endif
     DEBUG_PRINT_HIGH("Alloc ion memory: fd %d len %d flags %#x mask %#x",
         fd_data->fd, (unsigned int)alloc_data->len,
         (unsigned int)alloc_data->flags, (unsigned int)alloc_data->heap_id_mask);
@@ -9786,13 +9809,19 @@ void omx_vdec::free_ion_memory(struct vdec_ion *buf_ion_info)
         (unsigned int)buf_ion_info->ion_alloc_data.flags,
         (unsigned int)buf_ion_info->ion_alloc_data.heap_id_mask);
 
+#if TARGET_ION_ABI_VERSION >= 2
+    if (buf_ion_info->ion_device_fd >= 0) {
+        ion_close(buf_ion_info->ion_device_fd);
+    }
+#else
     if (ioctl(buf_ion_info->ion_device_fd,ION_IOC_FREE,
                 &buf_ion_info->ion_alloc_data.handle)) {
         DEBUG_PRINT_ERROR("ION: free failed" );
     }
     close(buf_ion_info->ion_device_fd);
-    buf_ion_info->ion_device_fd = -1;
     buf_ion_info->ion_alloc_data.handle = 0;
+#endif
+    buf_ion_info->ion_device_fd = -1;
     buf_ion_info->fd_ion_data.fd = -1;
 }
 #endif
@@ -12662,6 +12691,29 @@ OMX_ERRORTYPE omx_vdec::allocate_color_convert_buf::cache_ops(
         return OMX_ErrorBadParameter;
     }
 
+#if TARGET_ION_ABI_VERSION >= 2
+    int dma_fd = omx->drv_ctx.op_intermediate_buf_ion_info[index].fd_ion_data.fd;
+    if (dma_fd < 0) {
+        DEBUG_PRINT_ERROR("%s: Invalid dma_buf fd", __func__);
+        return OMX_ErrorBadParameter;
+    }
+    struct dma_buf_sync sync_data;
+    if (cmd & DMA_BUF_SYNC_END) {
+        sync_data.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
+        if (ioctl(dma_fd, DMA_BUF_IOCTL_SYNC, &sync_data) < 0) {
+            DEBUG_PRINT_ERROR("Cache Clean failed: %s\n", strerror(errno));
+            return OMX_ErrorUndefined;
+        }
+    }
+    if (cmd & DMA_BUF_SYNC_START) {
+        sync_data.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW;
+        if (ioctl(dma_fd, DMA_BUF_IOCTL_SYNC, &sync_data) < 0) {
+            DEBUG_PRINT_ERROR("Cache Invalidate failed: %s\n", strerror(errno));
+            return OMX_ErrorUndefined;
+        }
+    }
+    return OMX_ErrorNone;
+#else
     struct ion_flush_data flush_data;
     struct ion_custom_data custom_data;
 
@@ -12687,6 +12739,7 @@ OMX_ERRORTYPE omx_vdec::allocate_color_convert_buf::cache_ops(
         return OMX_ErrorUndefined;
     }
     return OMX_ErrorNone;
+#endif
 }
 
 void omx_vdec::send_codec_config() {
@@ -13070,6 +13123,45 @@ void omx_vdec::prefetchNewBuffers() {
         DEBUG_PRINT_LOW("Want: %d, have : %d\n", want_size, have_size);
         DEBUG_PRINT_LOW("prefetch_count: %d, prefetch_size : %d\n", prefetch_count, prefetch_size);
 
+#if TARGET_ION_ABI_VERSION >= 2
+        int ion_fd = ion_open();
+        if (ion_fd < 0) {
+            DEBUG_PRINT_ERROR("Ion fd open failed : %d\n", ion_fd);
+            return;
+        }
+
+        struct ion_prefetch_data *prefetch_data = (struct ion_prefetch_data*) calloc(1, sizeof(*prefetch_data));
+        struct ion_prefetch_regions *regions = (struct ion_prefetch_regions*) calloc(1, sizeof(*regions));
+        __u64 *sizes = (__u64*) malloc(sizeof(__u64) * prefetch_count);
+
+        if (prefetch_data == NULL || regions == NULL || sizes == NULL) {
+            DEBUG_PRINT_ERROR("prefetch data allocation failed");
+            goto prefetch_exit;
+        }
+
+        for (uint32_t i = 0; i < prefetch_count; i++) {
+            sizes[i] = prefetch_size;
+        }
+
+        regions[0].nr_sizes = prefetch_count;
+        regions[0].sizes = (__u64)(uintptr_t)sizes;
+        regions[0].vmid = ION_FLAG_CP_PIXEL;
+
+        prefetch_data->nr_regions = 1;
+        prefetch_data->regions = (__u64)(uintptr_t)regions;
+        prefetch_data->heap_id = ION_HEAP(ION_SECURE_HEAP_ID);
+
+        rc = ioctl(ion_fd, ION_IOC_PREFETCH, prefetch_data);
+        if (rc) {
+            DEBUG_PRINT_ERROR("Custom prefetch ioctl failed rc : %d, errno : %d\n", rc, errno);
+        }
+
+prefetch_exit:
+        ion_close(ion_fd);
+        free(sizes);
+        free(regions);
+        free(prefetch_data);
+#else
         int ion_fd = open(MEM_DEVICE, O_RDONLY);
         if (ion_fd < 0) {
             DEBUG_PRINT_ERROR("Ion fd open failed : %d\n", ion_fd);
@@ -13112,6 +13204,7 @@ prefetch_exit:
         free(regions);
         free(prefetch_data);
         free(custom_data);
+#endif
     }
 }
 

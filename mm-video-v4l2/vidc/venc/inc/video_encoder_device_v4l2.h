@@ -402,7 +402,7 @@ class venc_dev
 #ifdef USE_ION
             int ion_device_fd;
             struct ion_allocation_data alloc_data;
-            struct ion_fd_data ion_alloc_fd;
+            venc_ion_fd_data ion_alloc_fd;
 #endif
         };
 

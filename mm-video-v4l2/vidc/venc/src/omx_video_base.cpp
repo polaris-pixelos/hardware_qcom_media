@@ -2668,7 +2668,9 @@ OMX_ERRORTYPE  omx_video::use_input_buffer(
 #ifdef USE_ION
             m_pInput_ion[i].ion_device_fd =-1;
             m_pInput_ion[i].fd_ion_data.fd =-1;
+#if TARGET_ION_ABI_VERSION < 2
             m_pInput_ion[i].ion_alloc_data.handle = 0;
+#endif
 #endif
         }
 
@@ -2854,7 +2856,9 @@ OMX_ERRORTYPE  omx_video::use_output_buffer(
 #ifdef USE_ION
                 m_pOutput_ion[i].ion_device_fd =-1;
                 m_pOutput_ion[i].fd_ion_data.fd=-1;
+#if TARGET_ION_ABI_VERSION < 2
                 m_pOutput_ion[i].ion_alloc_data.handle = 0;
+#endif
 #endif
             }
         } else {
@@ -3364,7 +3368,9 @@ OMX_ERRORTYPE  omx_video::allocate_input_buffer(
 #ifdef USE_ION
             m_pInput_ion[i].ion_device_fd =-1;
             m_pInput_ion[i].fd_ion_data.fd =-1;
+#if TARGET_ION_ABI_VERSION < 2
             m_pInput_ion[i].ion_alloc_data.handle = 0;
+#endif
 #endif
         }
     }
@@ -3528,7 +3534,9 @@ OMX_ERRORTYPE  omx_video::allocate_output_buffer(
 #ifdef USE_ION
                 m_pOutput_ion[i].ion_device_fd =-1;
                 m_pOutput_ion[i].fd_ion_data.fd=-1;
+#if TARGET_ION_ABI_VERSION < 2
                 m_pOutput_ion[i].ion_alloc_data.handle = 0;
+#endif
 #endif
             }
         } else {
@@ -4869,36 +4877,29 @@ void omx_video::complete_pending_buffer_done_cbs()
 #ifdef USE_ION
 int omx_video::alloc_map_ion_memory(int size,
         struct ion_allocation_data *alloc_data,
-        struct ion_fd_data *fd_data,int flag)
+        venc_ion_fd_data *fd_data,int flag)
 {
-    struct venc_ion buf_ion_info;
-    int ion_device_fd =-1,rc=0,ion_dev_flags = 0;
+    int ion_device_fd = -1, rc = 0;
+    unsigned int align_val = SZ_4K;
     if (size <=0 || !alloc_data || !fd_data) {
         DEBUG_PRINT_ERROR("Invalid input to alloc_map_ion_memory");
         return -EINVAL;
     }
 
-    ion_dev_flags = O_RDONLY;
-    ion_device_fd = open (MEM_DEVICE,ion_dev_flags);
-    if (ion_device_fd < 0) {
-        DEBUG_PRINT_ERROR("ERROR: ION Device open() Failed");
-        return ion_device_fd;
-    }
-
     if(secure_session) {
         alloc_data->len = (size + (SECURE_ALIGN - 1)) & ~(SECURE_ALIGN - 1);
-        alloc_data->align = SECURE_ALIGN;
+        align_val = SECURE_ALIGN;
         alloc_data->flags = flag;
         alloc_data->heap_id_mask = ION_HEAP(MEM_HEAP_ID);
         if (alloc_data->flags & ION_FLAG_CP_BITSTREAM) {
             alloc_data->heap_id_mask |= ION_HEAP(ION_SECURE_DISPLAY_HEAP_ID);
         }
         DEBUG_PRINT_HIGH("ION ALLOC sec buf: size %u align %u flags %x",
-                (unsigned int)alloc_data->len, (unsigned int)alloc_data->align,
+                (unsigned int)alloc_data->len, align_val,
                 alloc_data->flags);
     } else {
         alloc_data->len = (size + (SZ_4K - 1)) & ~(SZ_4K - 1);
-        alloc_data->align = SZ_4K;
+        align_val = SZ_4K;
         alloc_data->flags = (flag & ION_FLAG_CACHED);
 
         /* If color format is Vanilla NV12, we will need to use caching for optimal
@@ -4913,9 +4914,35 @@ int omx_video::alloc_map_ion_memory(int size,
         alloc_data->heap_id_mask = (ION_HEAP(MEM_HEAP_ID) |
                                  ION_HEAP(ION_IOMMU_HEAP_ID));
         DEBUG_PRINT_HIGH("ION ALLOC unsec buf: size %u align %u flags %x",
-                (unsigned int)alloc_data->len, (unsigned int)alloc_data->align,
+                (unsigned int)alloc_data->len, align_val,
                 alloc_data->flags);
     }
+
+#if TARGET_ION_ABI_VERSION >= 2
+    ion_device_fd = ion_open();
+    if (ion_device_fd < 0) {
+        DEBUG_PRINT_ERROR("ERROR: ION Device open() Failed");
+        return ion_device_fd;
+    }
+    fd_data->fd = -1;
+    fd_data->handle = -1;
+    rc = ion_alloc_fd(ion_device_fd, alloc_data->len, align_val,
+                      alloc_data->heap_id_mask, alloc_data->flags, &fd_data->fd);
+    if (rc || fd_data->fd < 0) {
+        DEBUG_PRINT_ERROR("ION ALLOC memory failed 0x%x", rc);
+        ion_close(ion_device_fd);
+        fd_data->fd = -1;
+        return -1;
+    }
+    fd_data->handle = fd_data->fd;
+#else
+    struct venc_ion buf_ion_info;
+    ion_device_fd = open (MEM_DEVICE, O_RDONLY);
+    if (ion_device_fd < 0) {
+        DEBUG_PRINT_ERROR("ERROR: ION Device open() Failed");
+        return ion_device_fd;
+    }
+    alloc_data->align = align_val;
 
     rc = ioctl(ion_device_fd,ION_IOC_ALLOC,alloc_data);
     if (rc || !alloc_data->handle) {
@@ -4936,6 +4963,7 @@ int omx_video::alloc_map_ion_memory(int size,
         fd_data->fd =-1;
         ion_device_fd =-1;
     }
+#endif
     return ion_device_fd;
 }
 
@@ -4945,6 +4973,11 @@ void omx_video::free_ion_memory(struct venc_ion *buf_ion_info)
         DEBUG_PRINT_ERROR("Invalid input to free_ion_memory");
         return;
     }
+#if TARGET_ION_ABI_VERSION >= 2
+    if (buf_ion_info->ion_device_fd >= 0) {
+        ion_close(buf_ion_info->ion_device_fd);
+    }
+#else
     if (ioctl(buf_ion_info->ion_device_fd,ION_IOC_FREE,
                 &buf_ion_info->ion_alloc_data.handle)) {
         DEBUG_PRINT_ERROR("ION free failed ");
@@ -4952,6 +4985,7 @@ void omx_video::free_ion_memory(struct venc_ion *buf_ion_info)
     }
     close(buf_ion_info->ion_device_fd);
     buf_ion_info->ion_alloc_data.handle = 0;
+#endif
     buf_ion_info->ion_device_fd = -1;
     buf_ion_info->fd_ion_data.fd = -1;
 }
